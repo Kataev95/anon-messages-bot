@@ -179,7 +179,10 @@ async def is_group_admin(chat_id, user_id) -> bool:
 
 
 async def is_member(chat_id, user_id) -> bool:
-    """Писать можно только в чат, где ты состоишь — иначе бота используют для спама."""
+    """Писать можно только в чат, где ты состоишь — иначе бота используют для спама.
+    Владелец бота (OWNER_ID) может писать в любой чат, где есть бот."""
+    if OWNER_ID and user_id == OWNER_ID:
+        return True
     key = (chat_id, user_id)
     if time.time() - member_cache.get(key, 0) < MEMBER_CACHE_TTL:
         return True
@@ -328,7 +331,10 @@ async def cmd_help(message: types.Message):
     await message.answer(
         "📋 <b>Команды:</b>\n"
         "/chats — выбрать чат\n/nick Имя — свой ник\n"
-        "/del — удалить своё сообщение (Reply на него)\n/rules — правила")
+        "/del — удалить своё сообщение (Reply на него)\n/rules — правила"
+        + ("\n\n👑 <b>Владелец:</b>\n/allchats — все чаты с ботом, писать в любой\n"
+           "/stats — статистика\n/gban ID, /gunban ID\n/broadcast Текст"
+           if message.from_user.id == OWNER_ID else ""))
 
 
 @dp.message(Command("rules"))
@@ -508,6 +514,45 @@ async def own_stats(message: types.Message):
     users = (await fetchone("SELECT COUNT(*) FROM users"))[0]
     msgs = (await fetchone("SELECT COUNT(*) FROM message_logs"))[0]
     await message.answer(f"📊 Чатов: {chats}\nПользователей: {users}\nСообщений: {msgs}")
+
+
+ALL_PAGE = 10
+
+
+async def all_chats_view(page: int, current):
+    total = (await fetchone("SELECT COUNT(*) FROM chats WHERE is_active=1"))[0]
+    rows = await fetchall(
+        "SELECT chat_id, title, is_enabled FROM chats WHERE is_active=1 "
+        "ORDER BY title COLLATE NOCASE LIMIT ? OFFSET ?", (ALL_PAGE, page * ALL_PAGE))
+    kb = [[InlineKeyboardButton(
+        text=("✅ " if current == cid else "") + ("" if en else "🔴 ") + (title or str(cid)),
+        callback_data=f"sel:{cid}")] for cid, title, en in rows]
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"all:{page - 1}"))
+    if (page + 1) * ALL_PAGE < total:
+        nav.append(InlineKeyboardButton(text="➡️", callback_data=f"all:{page + 1}"))
+    if nav:
+        kb.append(nav)
+    pages = max(1, -(-total // ALL_PAGE))
+    text = (f"👑 Все чаты с ботом: {total} (стр. {page + 1}/{pages})\n"
+            "Выбери чат — и следующее сообщение уйдёт туда анонимно.\n🔴 — анонимки выключены админами.")
+    return text, InlineKeyboardMarkup(inline_keyboard=kb)
+
+
+@dp.message(Command("allchats"), OWNER, F.chat.type == ChatType.PRIVATE)
+async def own_allchats(message: types.Message):
+    user = await get_user(message.from_user.id)
+    text, kb = await all_chats_view(0, user[1] if user else None)
+    await message.answer(text, reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("all:"), F.from_user.id == OWNER_ID)
+async def cb_allchats(call: types.CallbackQuery):
+    await call.answer()
+    user = await get_user(call.from_user.id)
+    text, kb = await all_chats_view(int(call.data[4:]), user[1] if user else None)
+    await call.message.edit_text(text, reply_markup=kb)
 
 
 @dp.message(Command("gban", "gunban"), OWNER, F.chat.type == ChatType.PRIVATE)
