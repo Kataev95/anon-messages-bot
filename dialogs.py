@@ -290,6 +290,8 @@ class Dialogs:
             [("💬 Ответить", "open"), ("🚫 Блок", "block")],
             [("🚨 Пожаловаться", "report"), ("💌 Диалоги", "list0")],
         )
+        back = [InlineKeyboardButton(text="✍️ Написать в чат", callback_data=f"backgroup:{tid}")]
+        actions.inline_keyboard.append(back)
         if action == "open":
             if not nick or not nick.strip():
                 nick = await self.ensure_nick(uid)
@@ -312,6 +314,8 @@ class Dialogs:
                     [("🗑 Убрать из списка", "delete"), ("🔙 Диалоги", "list0")],
                 ]
             )
+            controls = keyboard(tid, *options)
+            controls.inline_keyboard.append(back)
             await send(
                 uid,
                 header
@@ -321,7 +325,7 @@ class Dialogs:
                     if invite
                     else "Только текст. Не указывай личные данные. Для группы выбери /chats."
                 ),
-                reply_markup=keyboard(tid, *options),
+                reply_markup=controls,
             )
             prompt = await send(
                 uid,
@@ -359,7 +363,13 @@ class Dialogs:
             await self.remember(peer, tid, sent)
             await self.touch(peer, tid, True)
             await self.touch(uid, tid)
-            return await send(uid, f"✅ Лично → {other} · №{tid}", reply_markup=actions)
+            receipt = await send(
+                uid,
+                f"✅ Лично → {other} · №{tid}\n"
+                f"✍️ Написать в чат → {html.escape((title or 'Чат')[:80])}",
+                reply_markup=self.menu(tid),
+            )
+            return await self.remember(uid, tid, receipt)
         if action == "profile" and revealed:
             return await send(uid, profile(peer))
         if action == "ask" and not revealed and not invite:
