@@ -164,3 +164,32 @@ class TestDialogs(unittest.IsolatedAsyncioTestCase):
         await m.execute("UPDATE users SET global_ban=1 WHERE user_id=3")
         await self.feed(2, "blocked", other)
         self.assertIn("недоступен", self.sent[-1].text)
+
+    async def test_first_start_without_account(self):
+        await m.execute("DELETE FROM users WHERE user_id=2")
+        await self.begin()
+        nick = (await m.get_user(2))[0]
+        self.assertTrue(nick)
+        await self.feed(2, "Привет", self.prompt)
+        self.assertEqual(self.sent[0].chat_id, 1)
+        self.assertIn(nick, self.sent[0].text)
+        await self.feed(2, "/nick МойНик")
+        await self.feed(2, self.start)
+        self.assertEqual((await m.get_user(2))[0], "МойНик")
+
+    async def test_existing_dialog_without_nick(self):
+        await self.begin()
+        await m.execute("UPDATE users SET nickname=NULL WHERE user_id=2")
+        await self.feed(2, "dm:1:open", callback=True)
+        self.assertTrue((await m.get_user(2))[0])
+        self.assertIn("Nick1", self.sent[-1].text)
+        await self.feed(2, "Привет", self.counter)
+        self.assertEqual(self.sent[-2].chat_id, 1)
+
+    async def test_group_start_without_nick(self):
+        await m.execute("UPDATE users SET nickname=NULL WHERE user_id=2")
+        await self.feed(2, "/start c-5")
+        nick = (await m.get_user(2))[0]
+        self.assertIn(nick, self.sent[-1].text)
+        await self.feed(2, "Привет")
+        self.assertEqual(self.sent[-2].chat_id, -5)
