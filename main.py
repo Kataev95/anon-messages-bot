@@ -4,6 +4,8 @@
 в какой чат писать анонимно.
 """
 import asyncio
+import secrets
+import dialogs
 import html
 import logging
 import os
@@ -100,7 +102,7 @@ CREATE TABLE IF NOT EXISTS reply_context(
 async def db_start():
     global db
     db = await aiosqlite.connect(DB_FILE)
-    await db.executescript(SCHEMA)
+    await db.executescript(SCHEMA + dialogs.SCHEMA)
     await db.commit()
 
 
@@ -115,8 +117,9 @@ async def fetchall(sql, args=()):
 
 
 async def execute(sql, args=()):
-    await db.execute(sql, args)
+    cursor = await db.execute(sql, args)
     await db.commit()
+    return cursor.rowcount
 
 
 async def upsert_chat(chat: types.Chat, added_by: int | None):
@@ -159,8 +162,15 @@ def add_to_group_link() -> str:
 
 def main_kb():
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=RANDOM_NICK_BTN), KeyboardButton(text=MY_CHATS_BTN)]],
+        keyboard=[[KeyboardButton(text=RANDOM_NICK_BTN), KeyboardButton(text=MY_CHATS_BTN)],
+                  [KeyboardButton(text=dialogs.MENU)]],
         resize_keyboard=True)
+
+
+def post_buttons(chat_id, token):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💌 Написать лично", url=f"https://t.me/{BOT_USERNAME}?start=d{token}")],
+        *write_button(chat_id).inline_keyboard])
 
 
 def write_button(chat_id):
@@ -178,13 +188,13 @@ async def is_group_admin(chat_id, user_id) -> bool:
         return False
 
 
-async def is_member(chat_id, user_id) -> bool:
+async def is_member(chat_id, user_id, *, fresh=False) -> bool:
     """Писать можно только в чат, где ты состоишь — иначе бота используют для спама.
     Владелец бота (OWNER_ID) может писать в любой чат, где есть бот."""
-    if OWNER_ID and user_id == OWNER_ID:
+    if not fresh and OWNER_ID and user_id == OWNER_ID:
         return True
     key = (chat_id, user_id)
-    if time.time() - member_cache.get(key, 0) < MEMBER_CACHE_TTL:
+    if not fresh and time.time() - member_cache.get(key, 0) < MEMBER_CACHE_TTL:
         return True
     try:
         m = await bot.get_chat_member(chat_id, user_id)
@@ -195,7 +205,16 @@ async def is_member(chat_id, user_id) -> bool:
         m.status == ChatMemberStatus.RESTRICTED and getattr(m, "is_member", False))
     if ok:
         member_cache[key] = time.time()
+    else:
+        member_cache.pop(key, None)
     return ok
+
+
+async def current_member(chat_id, uid):
+    return await is_member(chat_id, uid, fresh=True)
+
+
+dm = dialogs.Dialogs(dp, bot, OWNER_ID, fetchone, fetchall, execute, current_member, main_kb)
 
 
 async def my_chats(user_id: int):
@@ -263,6 +282,7 @@ async def track_members(handler, message: types.Message, data):
 @dp.chat_member()
 async def on_member_join(event: ChatMemberUpdated):
     """Новый участник зашёл в группу (приходит, только если бот админ)."""
+    member_cache.pop((event.chat.id, event.new_chat_member.user.id), None)
     if event.new_chat_member.status in (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR,
                                         ChatMemberStatus.CREATOR):
         await remember_member(event.new_chat_member.user.id, event.chat.id)
@@ -293,6 +313,8 @@ async def on_migrate(message: types.Message):
     old, new = message.chat.id, message.migrate_to_chat_id
     for table in ("chats", "user_chats", "bans", "message_logs", "reply_context"):
         await db.execute(f"UPDATE OR IGNORE {table} SET chat_id=? WHERE chat_id=?", (new, old))
+    for table in ("dm_threads", "dm_links"):
+        await db.execute(f"UPDATE OR IGNORE {table} SET chat=? WHERE chat=?", (new, old))
     await db.execute("UPDATE users SET current_chat_id=? WHERE current_chat_id=?", (new, old))
     await db.commit()
 
@@ -302,6 +324,8 @@ async def on_migrate(message: types.Message):
 async def cmd_start(message: types.Message, command: CommandObject):
     await ensure_user(message.from_user.id)
     arg = command.args or ""
+    if arg.startswith("d"):
+        return await dm.start(message.from_user.id, arg[1:])
     if arg.startswith("c") and arg[1:].lstrip("-").isdigit():
         return await select_chat(message, message.from_user.id, int(arg[1:]))
 
@@ -330,7 +354,7 @@ async def cmd_start(message: types.Message, command: CommandObject):
 async def cmd_help(message: types.Message):
     await message.answer(
         "📋 <b>Команды:</b>\n"
-        "/chats — выбрать чат\n/nick Имя — свой ник\n"
+        "/dialogs — личные диалоги\n/chats — выбрать чат\n/nick Имя — свой ник\n"
         "/del — удалить своё сообщение (Reply на него)\n/rules — правила"
         + ("\n\n👑 <b>Владелец:</b>\n/allchats — все чаты с ботом, писать в любой\n"
            "/stats — статистика\n/gban ID, /gunban ID\n/broadcast Текст"
@@ -586,6 +610,10 @@ async def own_broadcast(message: types.Message, command: CommandObject):
 @dp.message(F.chat.type == ChatType.PRIVATE)
 async def private_handler(message: types.Message):
     uid = message.from_user.id
+    if message.reply_to_message and await dm.reply(message):
+        return
+    if message.text and message.text.startswith("/"):
+        return await message.answer("Неизвестная команда. /help")
     user = await get_user(uid)
     if not user or not user[0]:
         return await message.answer("🛑 Сначала выбери ник 👇", reply_markup=main_kb())
@@ -602,8 +630,9 @@ async def private_handler(message: types.Message):
             ctx = await fetchone(
                 "SELECT chat_id, group_message_id FROM message_logs WHERE user_id=? AND user_message_id=?",
                 (uid, message.reply_to_message.message_id))
-        if ctx:
-            chat_id, reply_to = ctx
+        if not ctx:
+            return await message.answer("Ответ не отправлен. Выбери /dialogs или /chats.")
+        chat_id, reply_to = ctx
 
     if not chat_id:
         return await message.answer("❓ Не выбран чат. Нажми «💬 Мои чаты» или кнопку в самом чате.")
@@ -625,8 +654,9 @@ async def private_handler(message: types.Message):
     last_message_time[key] = time.time()
 
     header = f"👤 <b>{html.escape(user[0])}</b>:"
+    token = secrets.token_urlsafe(18)
     common = dict(chat_id=chat_id, message_thread_id=thread_id, reply_to_message_id=reply_to,
-                  reply_markup=write_button(chat_id))  # кнопка под каждой анонимкой
+                  reply_markup=post_buttons(chat_id, token))  # кнопка под каждой анонимкой
     try:
         if message.text:
             sent = await bot.send_message(text=f"{header}\n{html.escape(message.text)}", **common)
@@ -648,6 +678,7 @@ async def private_handler(message: types.Message):
     sent_id = sent.message_id
     await execute("INSERT OR REPLACE INTO message_logs VALUES(?,?,?,?,?)",
                   (chat_id, sent_id, uid, message.message_id, int(time.time())))
+    await execute("INSERT INTO dm_links VALUES(?,?,?)", (token, chat_id, sent_id))
     await message.answer(f"✅ Отправлено в «{html.escape(title or 'чат')}»", disable_notification=True)
 
 
@@ -682,6 +713,7 @@ async def cleanup_loop():
     """Чистим старые связи раз в сутки (удалять всё равно можно только 48 ч)."""
     while True:
         await execute("DELETE FROM message_logs WHERE created_at < ?", (int(time.time()) - 30 * 86400,))
+        await dm.cleanup()
         await asyncio.sleep(86400)
 
 
@@ -692,6 +724,7 @@ async def main():
     BOT_USERNAME = me.username
     await bot.set_my_commands(
         [BotCommand(command="start", description="Начать"),
+         BotCommand(command="dialogs", description="Личные диалоги"),
          BotCommand(command="chats", description="Выбрать чат"),
          BotCommand(command="nick", description="Сменить ник"),
          BotCommand(command="del", description="Удалить сообщение"),
