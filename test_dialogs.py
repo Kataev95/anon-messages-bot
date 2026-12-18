@@ -193,3 +193,32 @@ class TestDialogs(unittest.IsolatedAsyncioTestCase):
         self.assertIn(nick, self.sent[-1].text)
         await self.feed(2, "Привет")
         self.assertEqual(self.sent[-2].chat_id, -5)
+
+    async def test_keyboard_after_personal_reply(self):
+        await self.begin()
+        await self.feed(2, "личное", self.prompt)
+        kb = self.sent[-1].reply_markup
+        self.assertTrue(kb.is_persistent)
+        self.assertFalse((await m.get_user(2))[1])
+        await self.feed(2, kb.keyboard[0][0].text)
+        self.assertEqual((await m.get_user(2))[1], -5)
+        self.assertIn("Group", self.sent[-1].text)
+        self.assertTrue(all(s.chat_id > 0 for s in self.sent))
+        await self.feed(2, "публичное")
+        self.assertEqual(self.sent[-2].chat_id, -5)
+        await self.feed(2, kb.keyboard[1][0].text)
+        self.assertIsNone((await m.get_user(2))[1])
+        self.assertIn("Nick1", self.sent[-1].text)
+
+    async def test_inline_group_return(self):
+        await self.begin()
+        await self.feed(2, "личное", self.prompt)
+        button = self.sent[0].reply_markup.inline_keyboard[-1][0]
+        await self.feed(1, button.callback_data, callback=True)
+        self.assertEqual((await m.get_user(1))[1], -5)
+        self.members.remove(2)
+        await self.feed(2, button.callback_data, callback=True)
+        self.assertIsNone((await m.get_user(2))[1])
+        self.assertIn("нельзя", self.sent[-1].text)
+        await self.feed(3, button.callback_data, callback=True)
+        self.assertIn("недоступен", self.sent[-1].text)
