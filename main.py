@@ -153,11 +153,19 @@ def add_to_group_link() -> str:
             f"&admin=delete_messages+pin_messages")
 
 
-def main_kb():
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=RANDOM_NICK_BTN), KeyboardButton(text=MY_CHATS_BTN)],
-                  [KeyboardButton(text=dialogs.MENU)]],
-        resize_keyboard=True)
+GROUP_BTN = "✍️ Написать в чат"
+PERSONAL_BTN = "💌 Ответить лично"
+
+
+def main_kb(tid=None):
+    rows = []
+    if tid is not None:
+        rows.extend([[KeyboardButton(text=f"{GROUP_BTN} · №{tid}")],
+                     [KeyboardButton(text=f"{PERSONAL_BTN} · №{tid}")]])
+    rows.extend([[KeyboardButton(text=MY_CHATS_BTN), KeyboardButton(text=dialogs.MENU)],
+                 [KeyboardButton(text=RANDOM_NICK_BTN)]])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True,
+                               is_persistent=True, one_time_keyboard=False)
 
 
 def post_buttons(chat_id, token):
@@ -379,6 +387,35 @@ async def cmd_nick(message: types.Message, command: CommandObject):
     await ensure_user(message.from_user.id)
     await execute("UPDATE users SET nickname=? WHERE user_id=?", (nick, message.from_user.id))
     await message.answer(f"✅ Ник установлен: <b>{html.escape(nick)}</b>")
+
+
+async def return_to_group(message, uid, tid):
+    row = await fetchone("SELECT chat FROM dm_threads WHERE id=? AND ? IN (a,b)", (tid, uid))
+    if not row:
+        return await message.answer("Диалог недоступен.", reply_markup=main_kb())
+    chat_id = row[0]
+    chat = await get_chat(chat_id)
+    user = await get_user(uid)
+    if (not chat or not chat[3] or not chat[4] or not user or user[2]
+            or await is_banned(chat_id, uid) or not await current_member(chat_id, uid)):
+        return await message.answer("В эту группу сейчас писать нельзя.", reply_markup=main_kb())
+    await select_chat(message, uid, chat_id)
+
+
+@dp.callback_query(F.data.startswith("backgroup:"), F.message.chat.type == ChatType.PRIVATE)
+async def cb_back_group(call: types.CallbackQuery):
+    await call.answer()
+    await return_to_group(call.message, call.from_user.id, int(call.data.split(":")[1]))
+
+
+@dp.message(F.chat.type == ChatType.PRIVATE,
+            F.text.regexp(r"^(?:✍️ Написать в чат|💌 Ответить лично) · №[0-9]{1,18}$"))
+async def dialog_shortcut(message: types.Message):
+    label, number = message.text.split(" · №")
+    uid = message.from_user.id
+    if label == PERSONAL_BTN:
+        return await dm.action(uid, int(number), "open")
+    await return_to_group(message, uid, int(number))
 
 
 @dp.message(Command("chats"), F.chat.type == ChatType.PRIVATE)
