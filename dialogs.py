@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+import random
 import secrets
 import time
 
@@ -51,6 +52,16 @@ def keyboard(tid, *rows):
     )
 
 
+ADJECTIVES = ["Дикий", "Грустный", "Веселый", "Хитрый", "Мощный", "Сонный", "Быстрый",
+              "Ленивый", "Безумный", "Четкий", "Скрытный", "Лютый", "Нежный", "Злой",
+              "Добрый", "Сильный", "Умный", "Смешной"]
+NOUNS = ["Енот", "Пингвин", "Тапок", "Хомяк", "Пельмень", "Маг", "Ниндзя", "Кактус", "Бобр",
+         "Слон", "Призрак", "Батон", "Рыцарь", "Кот", "Пес", "Волк", "Тигр", "Лев"]
+
+def random_nick():
+    return random.choice(ADJECTIVES) + random.choice(NOUNS)
+
+
 class Dialogs:
     def __init__(self, dp, bot, owner, one, many, run, member, menu):
         self.bot, self.owner = bot, owner
@@ -65,6 +76,15 @@ class Dialogs:
             F.data.startswith("dm:"),
             F.message.chat.type == ChatType.PRIVATE,
         )
+
+    async def ensure_nick(self, uid):
+        """Keep a saved nickname even when two starts arrive together."""
+        await self.run(
+            "UPDATE users SET nickname=? WHERE user_id=? AND (nickname IS NULL OR trim(nickname)='')",
+            (random_nick(), uid),
+        )
+        nick, = await self.one("SELECT nickname FROM users WHERE user_id=?", (uid,))
+        return nick
 
     async def cleanup(self):
         await self.run("""DELETE FROM dm_links WHERE NOT EXISTS
@@ -271,6 +291,8 @@ class Dialogs:
             [("🚨 Пожаловаться", "report"), ("💌 Диалоги", "list0")],
         )
         if action == "open":
+            if not nick or not nick.strip():
+                nick = await self.ensure_nick(uid)
             await self.leave_group_mode(uid)
             await self.touch(uid, tid)
             options = []
@@ -293,7 +315,7 @@ class Dialogs:
             await send(
                 uid,
                 header
-                + f"<b>{other}</b>\n"
+                + f"Собеседник — <b>{other}</b>\nТвой ник — <b>{html.escape(nick)}</b> · Сменить — /nick Имя\n"
                 + (
                     WARNING
                     if invite
@@ -301,16 +323,9 @@ class Dialogs:
                 ),
                 reply_markup=keyboard(tid, *options),
             )
-            if not nick:
-                return await send(
-                    uid,
-                    "Сначала задай ник через /nick Имя, затем открой /dialogs.",
-                    reply_markup=self.menu(),
-                )
             prompt = await send(
                 uid,
-                header
-                + f"Ответь на это сообщение, чтобы написать лично → <b>{other}</b>",
+                f"💌 Напиши лично → <b>{other}</b> · №{tid}\nОтветь на это сообщение.",
                 reply_markup=ForceReply(input_field_placeholder="Личное сообщение"),
             )
             return await self.remember(uid, tid, prompt)
