@@ -9,7 +9,6 @@ import dialogs
 import html
 import logging
 import os
-import random
 import sys
 import time
 
@@ -36,12 +35,6 @@ MEMBER_CACHE_TTL = 600                              # кэш проверки у
 
 if not BOT_TOKEN:
     sys.exit("❌ BOT_TOKEN не найден в .env")
-
-ADJECTIVES = ["Дикий", "Грустный", "Веселый", "Хитрый", "Мощный", "Сонный", "Быстрый",
-              "Ленивый", "Безумный", "Четкий", "Скрытный", "Лютый", "Нежный", "Злой",
-              "Добрый", "Сильный", "Умный", "Смешной"]
-NOUNS = ["Енот", "Пингвин", "Тапок", "Хомяк", "Пельмень", "Маг", "Ниндзя", "Кактус", "Бобр",
-         "Слон", "Призрак", "Батон", "Рыцарь", "Кот", "Пес", "Волк", "Тигр", "Лев"]
 
 RANDOM_NICK_BTN = "🎲 Случайный ник"
 MY_CHATS_BTN = "💬 Мои чаты"
@@ -246,10 +239,9 @@ async def select_chat(message: types.Message, user_id: int, chat_id: int):
     await ensure_user(user_id)
     await execute("UPDATE users SET current_chat_id=? WHERE user_id=?", (chat_id, user_id))
     await execute("INSERT OR IGNORE INTO user_chats VALUES(?,?)", (user_id, chat_id))
-    user = await get_user(user_id)
+    nick = await dm.ensure_nick(user_id)
     text = f"✅ Теперь твои сообщения уходят в «<b>{html.escape(chat[1] or 'чат')}</b>»."
-    if not user[0]:
-        text += "\n\nСначала выбери ник — нажми «🎲 Случайный ник» или /nick Имя."
+    text += f"\nТвой ник — <b>{html.escape(nick)}</b>. Сменить — /nick Имя."
     await message.answer(text, reply_markup=main_kb())
 
 
@@ -323,6 +315,7 @@ async def on_migrate(message: types.Message):
 @dp.message(CommandStart(), F.chat.type == ChatType.PRIVATE)
 async def cmd_start(message: types.Message, command: CommandObject):
     await ensure_user(message.from_user.id)
+    nick = await dm.ensure_nick(message.from_user.id)
     arg = command.args or ""
     if arg.startswith("d"):
         return await dm.start(message.from_user.id, arg[1:])
@@ -335,7 +328,7 @@ async def cmd_start(message: types.Message, command: CommandObject):
     if len(chats) > 1:                       # несколько — показываем список
         await message.answer("👋 <b>Анонимные сообщения</b>\n\nВыбери, в какой чат писать:",
                              reply_markup=chats_kb(chats, None))
-        return await message.answer("Ник и меню — внизу 👇", reply_markup=main_kb())
+        return await message.answer(f"Твой ник — <b>{html.escape(nick)}</b>. Сменить — /nick Имя.", reply_markup=main_kb())
 
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="➕ Добавить бота в свой чат", url=add_to_group_link())]])
@@ -343,7 +336,7 @@ async def cmd_start(message: types.Message, command: CommandObject):
         "👋 <b>Анонимные сообщения</b>\n\n"
         "<b>Как писать:</b> нажми «✉️ Написать анонимно» в нужном чате "
         "или выбери его в «💬 Мои чаты».\n"
-        "<b>Ник:</b> «🎲 Случайный ник» или /nick Имя.\n"
+        f"Твой ник — <b>{html.escape(nick)}</b>. Сменить — /nick Имя.\n"
         "<b>Ответы:</b> если тебе ответят, я перешлю сюда — жми «Ответить» на моё сообщение.\n\n"
         "Хочешь анонимку у себя? Добавь бота в группу 👇",
         reply_markup=kb)
@@ -370,7 +363,7 @@ async def cmd_rules(message: types.Message):
 
 @dp.message(F.text == RANDOM_NICK_BTN, F.chat.type == ChatType.PRIVATE)
 async def cmd_random_nick(message: types.Message):
-    nick = f"{random.choice(ADJECTIVES)}{random.choice(NOUNS)}"
+    nick = dialogs.random_nick()
     await ensure_user(message.from_user.id)
     await execute("UPDATE users SET nickname=? WHERE user_id=?", (nick, message.from_user.id))
     await message.answer(f"✅ Твой новый ник: <b>{nick}</b>")
