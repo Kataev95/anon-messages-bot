@@ -53,8 +53,8 @@ async def run():
         fields = {a["name"]: v for a, b, v in form._fields}
         blocks = json.loads(fields["rich_message"])["blocks"]
         if variant == 2:
-            assert blocks[0]["type"] == "animation"
-            assert method.rich_message.blocks[0].animation.media.filename == "Top.mp4"
+            assert blocks[0] == {"type": "heading", "text": "Лучшая ёлка 2026", "size": 1}
+            assert all(item["type"] == "photo" for item in blocks[1]["blocks"])
             blocks = blocks[1:]
         assert blocks[0]["type"] == "slideshow"
         assert len(blocks[0]["blocks"]) == 20

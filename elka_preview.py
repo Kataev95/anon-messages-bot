@@ -39,7 +39,8 @@ def article(first=1, last=20, *, layout="elkatest"):
             text=t.RichTextBold(text="Нажми ❤️ с номером понравившейся ёлки!")
         )
         gallery = t.InputRichBlockSlideshow(blocks=photos, caption=caption)
-        return t.InputRichMessage(blocks=[banner("Top"), gallery])
+        title = t.InputRichBlockSectionHeading(text="Лучшая ёлка 2026", size=1)
+        return t.InputRichMessage(blocks=[title, gallery])
     gallery = t.InputRichBlockSlideshow(blocks=photos)
     if layout == "elkatest3":
         return t.InputRichMessage(blocks=[gallery])
