@@ -52,8 +52,18 @@ async def run():
         form = bot.session.build_form_data(bot, method)
         fields = {a["name"]: v for a, b, v in form._fields}
         blocks = json.loads(fields["rich_message"])["blocks"]
+        if variant == 2:
+            assert blocks[0]["type"] == "animation"
+            assert method.rich_message.blocks[0].animation.media.filename == "Top.mp4"
+            blocks = blocks[1:]
         assert blocks[0]["type"] == "slideshow"
         assert len(blocks[0]["blocks"]) == 20
+        if variant == 2:
+            assert blocks[0]["caption"]["text"] == {
+                "type": "bold", "text": "Нажми ❤️ с номером понравившейся ёлки!"
+            }
+        else:
+            assert "caption" not in blocks[0]
         assert len(blocks) == (6 if variant == 4 else 1)
         assert sum(b["type"] == "animation" for b in blocks) == (2 if variant == 4 else 0)
         rows = json.loads(fields["reply_markup"])["inline_keyboard"]
