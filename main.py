@@ -215,6 +215,9 @@ async def current_member(chat_id, uid):
     return await is_member(chat_id, uid, fresh=True)
 
 
+import elka_preview
+elka_preview.register(dp, OWNER_ID)
+
 dm = dialogs.Dialogs(dp, bot, OWNER_ID, fetchone, fetchall, execute, current_member, main_kb)
 
 
