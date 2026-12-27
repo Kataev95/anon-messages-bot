@@ -29,7 +29,36 @@ async def run():
     bot.send_rich_message.side_effect = [TelegramBadRequest(method=SendRichMessage(**params),message="bad"),None,None]
     await dp.feed_update(bot, t.Update(update_id=50, message=msg))
     assert bot.send_rich_message.await_count == 4
+    del bot.send_rich_message
     bot.session.make_request = AsyncMock(return_value=True)
+    for variant in (2, 3, 4):
+        bot.session.make_request.reset_mock()
+        request = dict(msg, text=f"/elkatest{variant}")
+        stranger = dict(request, chat=dict(id=43, type="private"),
+                        **{"from": dict(msg["from"], id=43)})
+        await dp.feed_update(bot, t.Update(update_id=60+variant, message=stranger))
+        bot.session.make_request.assert_not_awaited()
+        await dp.feed_update(bot, t.Update(update_id=70+variant, message=request))
+        methods = [call.args[1] for call in bot.session.make_request.await_args_list]
+        assert all(m.chat_id == 42 and m.protect_content for m in methods)
+        if variant == 3:
+            assert len(methods) == 3
+            assert methods[0].animation.filename == "Top.mp4"
+            assert methods[2].animation.filename == "Bottom.mp4"
+        else:
+            assert len(methods) == 1
+        method = methods[len(methods)//2]
+        assert isinstance(method, SendRichMessage)
+        form = bot.session.build_form_data(bot, method)
+        fields = {a["name"]: v for a, b, v in form._fields}
+        blocks = json.loads(fields["rich_message"])["blocks"]
+        assert blocks[0]["type"] == "slideshow"
+        assert len(blocks[0]["blocks"]) == 20
+        assert len(blocks) == (6 if variant == 4 else 1)
+        assert sum(b["type"] == "animation" for b in blocks) == (2 if variant == 4 else 0)
+        rows = json.loads(fields["reply_markup"])["inline_keyboard"]
+        assert [b["callback_data"] for row in rows for b in row] == [
+            f"elkatest:{n}" for n in range(1, 21)]
     for i in [1,20,20,0,21]:
         bot.session.make_request.reset_mock()
         cb = {"id":"test","chat_instance":"a","from":msg["from"],"message":msg,"data":f"elkatest:{i}"}

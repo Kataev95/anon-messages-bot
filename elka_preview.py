@@ -5,7 +5,7 @@ from pathlib import Path
 
 from aiogram import F, types as t
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 
 ASSETS = Path(__file__).with_name("elka_demo")
 PREFIX = "elkatest:"
@@ -31,15 +31,18 @@ def banner(name):
     return t.InputRichBlockAnimation(animation=media)
 
 
-def article(first=1, last=20):
+def article(first=1, last=20, *, layout="elkatest"):
     photos = [t.InputRichBlockPhoto(photo=t.InputMediaPhoto(
         media=t.FSInputFile(ASSETS / f"{n:02}.jpg"))) for n in range(first, last+1)]
+    gallery = t.InputRichBlockSlideshow(blocks=photos)
+    if layout in ("elkatest2", "elkatest3"):
+        return t.InputRichMessage(blocks=[gallery])
     blocks = []
     if first == 1:
         blocks.append(banner("Top"))
     blocks.extend([
         t.InputRichBlockParagraph(text=f"🎄 Тест • Ёлки № {first:02}–{last:02}"),
-        t.InputRichBlockSlideshow(blocks=photos),
+        gallery,
     ])
     if last == 20:
         blocks.extend([
@@ -47,29 +50,49 @@ def article(first=1, last=20):
             banner("Bottom"),
             t.InputRichBlockParagraph(text="Нажмите ❤️ с номером ёлки. Выбор можно изменить. Это тест, голоса не учитываются."),
         ])
+    if layout == "elkatest4":
+        blocks.remove(gallery)
+        blocks.insert(0, gallery)
     return t.InputRichMessage(blocks=blocks)
 
 
 def register(dp, owner_id):
     lock = asyncio.Lock()
 
-    @dp.message(Command("elkatest"), F.chat.type == "private")
-    async def preview(message: t.Message):
+    @dp.message(Command("elkatest", "elkatest2", "elkatest3", "elkatest4"),
+                F.chat.type == "private")
+    async def preview(message: t.Message, command: CommandObject):
         if not owner_id or message.chat.id != owner_id or message.from_user.id != owner_id:
             return
         if lock.locked():
             await message.answer("Галерея уже загружается.")
             return
 
+        layout = command.command
+        options = dict(chat_id=owner_id, protect_content=True,
+                       disable_notification=True, request_timeout=90)
+
+        async def separate_banner(name):
+            await message.bot.send_animation(
+                animation=t.FSInputFile(ASSETS / (name + ".mp4")), **options)
+
         async def send(first, last):
             await message.bot.send_rich_message(
-                chat_id=owner_id, rich_message=article(first, last),
+                rich_message=article(first, last, layout=layout),
                 reply_markup=keyboard() if last == 20 else None,
-                protect_content=True, disable_notification=True, request_timeout=90,
+                **options,
             )
 
         async with lock:
             try:
+                # Keep the new layouts exact so a split cannot skew the comparison.
+                if layout != "elkatest":
+                    if layout == "elkatest3":
+                        await separate_banner("Top")
+                    await send(1, 20)
+                    if layout == "elkatest3":
+                        await separate_banner("Bottom")
+                    return
                 try:
                     await send(1, 20)
                 except TelegramBadRequest as exc:
