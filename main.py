@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS reply_context(
 async def db_start():
     global db
     db = await aiosqlite.connect(DB_FILE)
-    await db.executescript(SCHEMA + dialogs.SCHEMA)
+    await db.executescript(SCHEMA + dialogs.SCHEMA + elka_preview.SCHEMA)
     await db.commit()
 
 
@@ -216,7 +216,7 @@ async def current_member(chat_id, uid):
 
 
 import elka_preview
-elka_preview.register(dp, OWNER_ID)
+elka_preview.register(dp, OWNER_ID, execute, fetchone)
 
 dm = dialogs.Dialogs(dp, bot, OWNER_ID, fetchone, fetchall, execute, current_member, main_kb)
 

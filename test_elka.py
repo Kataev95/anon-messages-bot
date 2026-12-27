@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 from unittest.mock import AsyncMock
 
 from aiogram import Bot, Dispatcher, types as t
@@ -11,7 +12,17 @@ import elka_preview as demo
 async def run():
     bot = Bot("123456:TEST")
     dp = Dispatcher()
-    demo.register(dp, 42)
+    db = sqlite3.connect(":memory:")
+    db.executescript(demo.SCHEMA)
+
+    async def execute(sql, args):
+        with db:
+            return db.execute(sql, args).rowcount
+
+    async def fetchone(sql, args):
+        return db.execute(sql, args).fetchone()
+
+    demo.register(dp, 42, execute, fetchone)
     bot.send_rich_message = AsyncMock()
     msg = dict(message_id=7, date=1, text="/elkatest", chat=dict(id=42, type="private"),
                **{"from":dict(id=42, is_bot=False, first_name="Test")})
@@ -69,16 +80,27 @@ async def run():
         rows = json.loads(fields["reply_markup"])["inline_keyboard"]
         assert [b["callback_data"] for row in rows for b in row] == [
             f"elkatest:{n}" for n in range(1, 21)]
-    for i in [1,20,20,0,21]:
+    bot.session.make_request.reset_mock()
+    await dp.feed_update(bot, t.Update(update_id=80, message=dict(msg, text="/elkatest5")))
+    article, ballot = [call.args[1] for call in bot.session.make_request.await_args_list]
+    assert article.reply_markup is None and article.rich_message.blocks[1].caption is None
+    assert len(article.rich_message.blocks[1].blocks) == 20
+    assert sum(map(len, ballot.reply_markup.inline_keyboard)) == 20
+    assert article.chat_id == ballot.chat_id == 42
+    for mid, i, accepted in [(7,1,True),(7,20,False),(7,1,False),(7,0,False),
+                             (7,21,False),(8,20,True)]:
         bot.session.make_request.reset_mock()
-        cb = {"id":"test","chat_instance":"a","from":msg["from"],"message":msg,"data":f"elkatest:{i}"}
-        await dp.feed_update(bot,t.Update(update_id=51,callback_query=cb))
+        cb = {"id":"test","chat_instance":"a","from":msg["from"],
+              "message":dict(msg, message_id=mid),"data":f"elkatest:{i}"}
+        await dp.feed_update(bot,t.Update(update_id=81,callback_query=cb))
         calls = bot.session.make_request.await_args_list
-        assert len(calls) == (1 if i==21 else 2)
-        if i<=20:
+        assert len(calls) == (2 if accepted else 1)
+        if accepted:
             rows = calls[0].args[1].reply_markup.inline_keyboard
-            selected = [b.callback_data for row in rows for b in row if b.text.startswith("✅")]
-            assert selected == ([f"elkatest:{i}"] if i else [])
+            assert len(rows) == 4
+            assert [b.callback_data for row in rows for b in row if b.text.startswith("✅")] == [f"elkatest:{i}"]
+    assert db.execute("SELECT message_id,choice FROM elka_preview_choices ORDER BY message_id").fetchall() == [(7,1),(8,20)]
+    db.close()
     await bot.session.close()
 
 

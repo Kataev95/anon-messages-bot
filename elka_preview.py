@@ -1,4 +1,4 @@
-"""Private, owner-only preview. Selection lives only in the message markup."""
+"""Private, owner-only preview. Each preview ballot has one permanent choice."""
 import asyncio
 import logging
 from pathlib import Path
@@ -11,6 +11,16 @@ ASSETS = Path(__file__).with_name("elka_demo")
 PREFIX = "elkatest:"
 
 
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS elka_preview_choices (
+    owner_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    choice INTEGER NOT NULL CHECK(choice BETWEEN 1 AND 20),
+    PRIMARY KEY(owner_id, message_id)
+);
+"""
+
+
 def keyboard(choice=0):
     buttons = [
         t.InlineKeyboardButton(
@@ -20,9 +30,6 @@ def keyboard(choice=0):
         for i in range(1, 21)
     ]
     rows = [buttons[i:i+5] for i in range(0, 20, 5)]
-    if choice:
-        rows.append([t.InlineKeyboardButton(
-            text=f"Сбросить выбор № {choice:02}", callback_data=PREFIX+"0")])
     return t.InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -34,8 +41,8 @@ def banner(name):
 def article(first=1, last=20, *, layout="elkatest"):
     photos = [t.InputRichBlockPhoto(photo=t.InputMediaPhoto(
         media=t.FSInputFile(ASSETS / f"{n:02}.jpg"))) for n in range(first, last+1)]
-    if layout == "elkatest2":
-        caption = t.RichBlockCaption(
+    if layout in ("elkatest2", "elkatest5"):
+        caption = None if layout == "elkatest5" else t.RichBlockCaption(
             text=t.RichTextBold(text="Нажми ❤️ с номером понравившейся ёлки!")
         )
         gallery = t.InputRichBlockSlideshow(blocks=photos, caption=caption)
@@ -55,7 +62,7 @@ def article(first=1, last=20, *, layout="elkatest"):
         blocks.extend([
             t.InputRichBlockParagraph(text="🎁 Подарок от Альбины, Telegram Premium и звание «Ёлка года — 2026»."),
             banner("Bottom"),
-            t.InputRichBlockParagraph(text="Нажмите ❤️ с номером ёлки. Выбор можно изменить. Это тест, голоса не учитываются."),
+            t.InputRichBlockParagraph(text="Нажмите ❤️ с номером ёлки. Голос нельзя изменить. Это тест, голоса не учитываются."),
         ])
     if layout == "elkatest4":
         blocks.remove(gallery)
@@ -63,10 +70,10 @@ def article(first=1, last=20, *, layout="elkatest"):
     return t.InputRichMessage(blocks=blocks)
 
 
-def register(dp, owner_id):
+def register(dp, owner_id, execute, fetchone):
     lock = asyncio.Lock()
 
-    @dp.message(Command("elkatest", "elkatest2", "elkatest3", "elkatest4"),
+    @dp.message(Command("elkatest", "elkatest2", "elkatest3", "elkatest4", "elkatest5"),
                 F.chat.type == "private")
     async def preview(message: t.Message, command: CommandObject):
         if not owner_id or message.chat.id != owner_id or message.from_user.id != owner_id:
@@ -86,7 +93,7 @@ def register(dp, owner_id):
         async def send(first, last):
             await message.bot.send_rich_message(
                 rich_message=article(first, last, layout=layout),
-                reply_markup=keyboard() if last == 20 else None,
+                reply_markup=keyboard() if last == 20 and layout != "elkatest5" else None,
                 **options,
             )
 
@@ -97,6 +104,11 @@ def register(dp, owner_id):
                     if layout == "elkatest3":
                         await separate_banner("Top")
                     await send(1, 20)
+                    if layout == "elkatest5":
+                        await message.bot.send_message(
+                            text="<b>🎄 Какая ёлка тебе понравилась больше всего?</b>\n"
+                                 "Нажми ❤️ с её номером. Голос можно отдать только один раз.",
+                            parse_mode="HTML", reply_markup=keyboard(), **options)
                     if layout == "elkatest3":
                         await separate_banner("Bottom")
                     return
@@ -118,14 +130,24 @@ def register(dp, owner_id):
             await query.answer("Доступно только владельцу в личке.")
             return
         raw = query.data[len(PREFIX):]
-        if raw not in {str(n) for n in range(21)}:
+        if raw not in {str(n) for n in range(1, 21)}:
             await query.answer("Нет такого номера.")
+            return
+        key = (owner_id, msg.message_id)
+        # A unique row handles concurrent taps and survives restarts.
+        inserted = await execute(
+            "INSERT INTO elka_preview_choices(owner_id,message_id,choice) VALUES(?,?,?) "
+            "ON CONFLICT(owner_id,message_id) DO NOTHING", (*key, int(raw)))
+        if not inserted:
+            row = await fetchone(
+                "SELECT choice FROM elka_preview_choices WHERE owner_id=? AND message_id=?", key)
+            await query.answer(f"Ты уже выбрал ёлку № {row[0]:02}. Изменить голос нельзя.")
             return
         number = int(raw)
         try:
             await msg.edit_reply_markup(reply_markup=keyboard(number))
         except TelegramBadRequest as exc:
             if "message is not modified" not in exc.message.lower():
-                await query.answer("Не удалось обновить выбор.", show_alert=True)
+                await query.answer("Голос принят, но отметку обновить не удалось.", show_alert=True)
                 return
-        await query.answer(f"Тест • Ваш выбор № {number:02}" if number else "Выбор сброшен")
+        await query.answer(f"Голос принят за ёлку № {number:02}")
